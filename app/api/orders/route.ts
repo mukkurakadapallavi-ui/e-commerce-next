@@ -2,6 +2,7 @@ import connectDB from "@/lib/mongodb";
 import Cart from "@/lib/models/cart";
 import Order from "@/lib/models/Order";
 import Product from "@/lib/models/Product";
+import Coupon from "@/lib/models/Coupon";
 import { getAuthUser } from "@/lib/auth";
 
 export async function POST(request: Request) {
@@ -17,7 +18,11 @@ export async function POST(request: Request) {
 
     await connectDB();
 
-    const { shippingAddress } = await request.json();
+    const {
+      shippingAddress,
+      paymentMethod,
+      couponCode,
+    } = await request.json();
 
     if (
       !shippingAddress?.name ||
@@ -33,7 +38,9 @@ export async function POST(request: Request) {
       );
     }
 
-    const cart = await Cart.findOne({ user: user.userId });
+    const cart = await Cart.findOne({
+      user: user.userId,
+    });
 
     if (!cart || cart.items.length === 0) {
       return Response.json(
@@ -74,21 +81,107 @@ export async function POST(request: Request) {
       totalAmount += product.price * item.quantity;
     }
 
+    // Coupon calculation
+    let discountAmount = 0;
+    let appliedCouponCode = null;
+
+    if (couponCode) {
+      const coupon = await Coupon.findOne({
+        code: couponCode.toUpperCase().trim(),
+      });
+
+      if (!coupon) {
+        return Response.json(
+          { message: "Invalid coupon code" },
+          { status: 400 }
+        );
+      }
+
+      if (!coupon.isActive) {
+        return Response.json(
+          { message: "This coupon is inactive" },
+          { status: 400 }
+        );
+      }
+
+      if (new Date(coupon.expiryDate) < new Date()) {
+        return Response.json(
+          { message: "This coupon has expired" },
+          { status: 400 }
+        );
+      }
+
+      if (
+        coupon.usageLimit !== null &&
+        coupon.usedCount >= coupon.usageLimit
+      ) {
+        return Response.json(
+          {
+            message:
+              "This coupon usage limit has been reached",
+          },
+          { status: 400 }
+        );
+      }
+
+      if (totalAmount < coupon.minOrderAmount) {
+        return Response.json(
+          {
+            message: `Minimum order amount is ₹${coupon.minOrderAmount}`,
+          },
+          { status: 400 }
+        );
+      }
+
+      if (coupon.discountType === "percentage") {
+        discountAmount =
+          (totalAmount * coupon.discountValue) / 100;
+
+        if (
+          coupon.maxDiscount !== null &&
+          discountAmount > coupon.maxDiscount
+        ) {
+          discountAmount = coupon.maxDiscount;
+        }
+      } else {
+        discountAmount = coupon.discountValue;
+      }
+
+      if (discountAmount > totalAmount) {
+        discountAmount = totalAmount;
+      }
+
+      appliedCouponCode = coupon.code;
+
+      // Increase coupon usage count
+      coupon.usedCount += 1;
+      await coupon.save();
+    }
+
+    const finalAmount = totalAmount - discountAmount;
+
     const order = await Order.create({
       user: user.userId,
       items: orderItems,
-      totalAmount,
+      totalAmount: finalAmount,
+      couponCode: appliedCouponCode,
+      discountAmount,
       shippingAddress,
+      paymentMethod: paymentMethod || "COD",
       status: "pending",
       paymentStatus: "pending",
     });
 
+    // Reduce product stock
     for (const item of cart.items) {
       await Product.findByIdAndUpdate(item.product, {
-        $inc: { stock: -item.quantity },
+        $inc: {
+          stock: -item.quantity,
+        },
       });
     }
 
+    // Clear cart
     cart.items = [];
     await cart.save();
 
@@ -108,6 +201,7 @@ export async function POST(request: Request) {
     );
   }
 }
+
 export async function GET() {
   try {
     const user = await getAuthUser();

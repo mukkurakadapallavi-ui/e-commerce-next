@@ -46,6 +46,17 @@ const OrderSchema = new Schema(
       min: 0,
     },
 
+    couponCode: {
+      type: String,
+      default: null,
+    },
+
+    discountAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
     shippingAddress: {
       name: {
         type: String,
@@ -102,6 +113,7 @@ const OrderSchema = new Schema(
   }
 );
 
-const Order = models.Order || mongoose.model("Order", OrderSchema);
+const Order =
+  models.Order || mongoose.model("Order", OrderSchema);
 
 export default Order;
